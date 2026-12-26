@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "reloadpi",
   "display_name": "Reloadpi",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Browse and buy eSIMs, gift cards and phone top-ups, paid in USDC on Base.",
   "long_description": "Reloadpi lets Claude search and purchase eSIM data plans, gift cards/vouchers and mobile top-ups. Payments are settled in USDC on Base (x402) from your own wallet. Browsing is free; every purchase spends from the wallet whose private key you provide, so use a dedicated wallet funded only with what you are willing to spend.",
   "author": { "name": "Reloadpi", "url": "https://reloadpi.com" },
