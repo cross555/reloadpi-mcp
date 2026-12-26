@@ -436,6 +436,36 @@ function createMcpServer() {
     }
   );
 
+  // ── Pay by QR (no wallet on this server: the BUYER pays from their own wallet) ─────────────────
+  server.tool(
+    "create_payment_qr",
+    "Start a pay-by-QR purchase of an eSIM so the USER pays from their own wallet, with no private key or local server. Returns a QR image plus the exact amount, token (USDC) and network (Base). Show the QR and tell the user to send EXACTLY that amount (all 6 decimals) in USDC on the BASE network, to the given address; a different amount or network cannot be matched. Valid ~30 minutes. Then call check_payment_qr with the intentId every 10-15 seconds until status is 'fulfilled', and finally get_order with the returned orderId for the eSIM QR / install details. eSIM plans only for now. Free — creating the QR costs nothing; the buyer pays only if they send the transfer.",
+    {
+      offerId: z.string().describe("eSIM offer ID from browse_esim_offers"),
+      iccid:   z.string().optional().describe("Existing ICCID — only for top-up/recharge of an installed eSIM"),
+    },
+    async ({ offerId, iccid }) => {
+      const res = await axios.post(`${API_BASE}/pay-intents`, { offerId, ...(iccid && { iccid }) });
+      const { qrCodeUrl, ...info } = res.data ?? {};
+      const content = [{ type: "text", text: JSON.stringify(info, null, 2) }];
+      const b64 = typeof qrCodeUrl === "string" ? qrCodeUrl.replace(/^data:image\/png;base64,/, "") : null;
+      if (b64) content.push({ type: "image", data: b64, mimeType: "image/png" });
+      return { content };
+    }
+  );
+
+  server.tool(
+    "check_payment_qr",
+    "Check a pay-by-QR purchase created with create_payment_qr. Each call looks for the payment on Base and, once found, delivers the order. status: 'pending' (waiting for the transfer: keep polling every 10-15 s, up to the expiry), 'paid' (received, delivering), 'fulfilled' (done: call get_order with orderId for the eSIM QR / install details), 'failed' (paid but the provider could not deliver; refunds on this payment method are manual, give the user the orderId and txHash to contact support), 'expired' (nothing received in time: create a new QR; do NOT tell the user to pay an expired one). Free.",
+    {
+      intentId: z.string().describe("intentId returned by create_payment_qr"),
+    },
+    async ({ intentId }) => {
+      const res = await axios.get(`${API_BASE}/pay-intents/${encodeURIComponent(intentId)}`);
+      return asText(res.data);
+    }
+  );
+
   server.tool(
     "recover_order_by_txhash",
     "Look up the STATUS of an order by its on-chain transaction hash (productType, offerId, status, refund eligibility, deadlines). Returns status only: no orderId and no delivery, because a txHash is public on-chain. To get the delivery (QR / PIN / redeem URL) call get_order with the orderId from your purchase response; if you lost the orderId, use get_recovery_challenge + recover_order_signed (the paying wallet signs a challenge). Free — no payment required.",

@@ -39,6 +39,8 @@
     { "name": "purchase_esim", "description": "Buy an eSIM (spends USDC)" },
     { "name": "purchase_voucher", "description": "Buy a voucher (spends USDC)" },
     { "name": "purchase_topup", "description": "Buy a top-up (spends USDC)" },
+    { "name": "create_payment_qr", "description": "Pay for an eSIM by scanning a QR with your own wallet" },
+    { "name": "check_payment_qr", "description": "Check a QR payment and deliver the order" },
     { "name": "get_order", "description": "Order status and delivery" },
     { "name": "recover_order_by_txhash", "description": "Order status from a transaction hash" },
     { "name": "get_recovery_challenge", "description": "Step 1 of signed order recovery" },
