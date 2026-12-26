@@ -25,6 +25,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { randomUUID } from "crypto";
 import { normalizeRoamingCountries, toCountryName } from "./lib/countries.js";
+import { TRUSTED_PROXIES, requestContext, makeRateGate, makeSpendPolicy } from "./lib/guards.js";
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -45,6 +46,16 @@ const HAS_WALLET = Boolean(process.env.EVM_PRIVATE_KEY);
 // when an MCP client spawns this process locally via `command`/`args` — Claude
 // Desktop and Cursor talk to spawned servers over stdio, not HTTP.
 const STDIO = process.argv.includes("--stdio") || process.env.MCP_STDIO === "1";
+
+// FAIL CLOSED: an HTTP server that can sign payments and has no auth lets ANYONE spend the wallet.
+if (!STDIO && HAS_WALLET && !MCP_AUTH_TOKEN && process.env.ALLOW_WALLET_ON_HTTP !== "1") {
+  console.error(
+    "Refusing to start: EVM_PRIVATE_KEY is set on the HTTP server but MCP_AUTH_TOKEN is not.\n" +
+    "Anyone who can reach /mcp could make purchases from this wallet. Use --stdio, set MCP_AUTH_TOKEN, " +
+    "or (local testing only) ALLOW_WALLET_ON_HTTP=1."
+  );
+  process.exit(1);
+}
 
 process.on("unhandledRejection", (reason) => {
   console.error("[unhandledRejection]", reason);
@@ -71,6 +82,8 @@ function buildPaidClient() {
   }
   const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY);
   return wrapAxiosWithPaymentFromConfig(axios.create({ baseURL: API_BASE }), {
+    // A server (or anything impersonating it) can ask for any amount: cap what one payment may cost.
+    policies: [makeSpendPolicy({ maxUsd: Number(process.env.MAX_PURCHASE_USD) || 25 })],
     schemes: [
       {
         network: "eip155:8453",
@@ -107,6 +120,15 @@ function coversCountry(offer, code) {
   const list = offer?.roamingCountries;
   if (!Array.isArray(list)) return false;
   return list.some((c) => typeof c === "string" && c.trim().toUpperCase() === code);
+}
+
+// The API sees this server's address, not the end user's. For the anonymous QR endpoints we pass the real
+// client IP, signed with a shared key (RELOADPI_MCP_KEY, same value as PAY_INTENT_MCP_KEY on the API), so
+// the API can rate-limit per user instead of treating every MCP user as one client.
+function qrForwardHeaders() {
+  const key = process.env.RELOADPI_MCP_KEY?.trim();
+  const ip = requestContext.getStore()?.ip;
+  return key && ip ? { "X-Reloadpi-Mcp-Key": key, "X-Reloadpi-Client-Ip": ip } : {};
 }
 
 // ── MCP server factory (one per session) ─────────────────────────────────────
@@ -445,7 +467,7 @@ function createMcpServer() {
       iccid:   z.string().optional().describe("Existing ICCID — only for top-up/recharge of an installed eSIM"),
     },
     async ({ offerId, iccid }) => {
-      const res = await axios.post(`${API_BASE}/pay-intents`, { offerId, ...(iccid && { iccid }) });
+      const res = await axios.post(`${API_BASE}/pay-intents`, { offerId, ...(iccid && { iccid }) }, { headers: qrForwardHeaders() });
       const { qrCodeUrl, ...info } = res.data ?? {};
       const content = [{ type: "text", text: JSON.stringify(info, null, 2) }];
       const b64 = typeof qrCodeUrl === "string" ? qrCodeUrl.replace(/^data:image\/png;base64,/, "") : null;
@@ -461,7 +483,7 @@ function createMcpServer() {
       intentId: z.string().describe("intentId returned by create_payment_qr"),
     },
     async ({ intentId }) => {
-      const res = await axios.get(`${API_BASE}/pay-intents/${encodeURIComponent(intentId)}`);
+      const res = await axios.get(`${API_BASE}/pay-intents/${encodeURIComponent(intentId)}`, { headers: qrForwardHeaders() });
       return asText(res.data);
     }
   );
@@ -652,12 +674,20 @@ function createMcpServer() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const app = express();
-app.use(express.json());
+app.set("trust proxy", TRUSTED_PROXIES);   // req.ip = the real client behind Cloudflare/Render
+app.disable("x-powered-by");
+app.use(express.json({ limit: "256kb" }));
+
+// Abuse limits (per client IP). All in memory: this server is a single instance.
+const MAX_SESSIONS = Number(process.env.MCP_MAX_SESSIONS) || 1000;
+const SESSION_IDLE_MS = (Number(process.env.MCP_SESSION_IDLE_MIN) || 30) * 60_000;
+const allowRequest = makeRateGate({ windowMs: 60_000, max: Number(process.env.MCP_RATE_PER_MIN) || 240 });
+const allowNewSession = makeRateGate({ windowMs: 10 * 60_000, max: Number(process.env.MCP_NEW_SESSIONS_PER_10MIN) || 30 });
 
 // Access log for /mcp — one JSON line per request so agents vs. people are easy
 // to tell apart. Records who (ip, user-agent, MCP clientInfo) and what (JSON-RPC
 // method, tool name). Tool arguments are deliberately NOT logged.
-app.use("/mcp", (req, _res, next) => {
+app.use("/mcp", (req, res, next) => {
   const msgs = Array.isArray(req.body) ? req.body : req.body ? [req.body] : [];
   const rpc = msgs.map((m) => ({
     method: m?.method,
@@ -666,15 +696,26 @@ app.use("/mcp", (req, _res, next) => {
       ? `${m?.params?.clientInfo?.name ?? "?"}/${m?.params?.clientInfo?.version ?? "?"}`
       : undefined,
   }));
+  // req.ip is resolved through the trusted-proxy chain (a forged X-Forwarded-For cannot spoof it).
+  const ip = req.ip;
+  const sid = req.headers["mcp-session-id"];
+  const known = sid && sessions.has(sid);
+  let blocked;
+  if (!allowRequest(ip)) blocked = "rate_limited";
+  else if (!known && req.method === "POST" && !allowNewSession(ip)) blocked = "too_many_new_sessions";
+  else if (!known && req.method === "POST" && sessions.size >= MAX_SESSIONS) blocked = "server_busy";
+  if (known) sessions.get(sid).lastSeen = Date.now();
   console.log(JSON.stringify({
     t: new Date().toISOString(),
     http: req.method,
-    ip: String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0].trim(),
+    ip,
     ua: req.headers["user-agent"],
-    session: req.headers["mcp-session-id"],
+    session: sid,
     rpc: rpc.length ? rpc : undefined,
+    blocked,
   }));
-  next();
+  if (blocked) return res.status(blocked === "server_busy" ? 503 : 429).set("Retry-After", "30").json({ error: blocked });
+  requestContext.run({ ip }, next);
 });
 
 // Optional bearer-token gate. No-op unless MCP_AUTH_TOKEN is set.
@@ -686,7 +727,7 @@ function authorized(req, res) {
   return false;
 }
 
-const sessions = new Map(); // sessionId → { server, transport }
+const sessions = new Map(); // sessionId → { server, transport, lastSeen }
 
 app.post("/mcp", async (req, res) => {
   if (!authorized(req, res)) return;
@@ -710,7 +751,7 @@ app.post("/mcp", async (req, res) => {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => newSessionId,
       onsessioninitialized: (id) => {
-        sessions.set(id, { server, transport });
+        sessions.set(id, { server, transport, lastSeen: Date.now() });
       },
     });
 
@@ -747,6 +788,14 @@ app.delete("/mcp", async (req, res) => {
   await transport.handleRequest(req, res);
   sessions.delete(sessionId);
 });
+
+// Drop sessions idle for too long: clients that vanish never send DELETE, and each one holds memory.
+setInterval(() => {
+  const cutoff = Date.now() - SESSION_IDLE_MS;
+  for (const [id, s] of sessions) {
+    if (s.lastSeen < cutoff) { sessions.delete(id); s.transport.close().catch(() => {}); }
+  }
+}, 5 * 60_000).unref();
 
 app.get("/health", (_req, res) =>
   res.json({ status: "ok", name: "reloadpi-mcp", mode: HAS_WALLET ? "purchase" : "browse-only" })
