@@ -25,6 +25,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { randomUUID } from "crypto";
 import { normalizeRoamingCountries, toCountryName } from "./lib/countries.js";
+import { qrErrorResult } from "./lib/qrErrors.js";
 import { TRUSTED_PROXIES, requestContext, makeRateGate, makeSpendPolicy } from "./lib/guards.js";
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -467,7 +468,10 @@ function createMcpServer() {
       iccid:   z.string().optional().describe("Existing ICCID — only for top-up/recharge of an installed eSIM"),
     },
     async ({ offerId, iccid }) => {
-      const res = await axios.post(`${API_BASE}/pay-intents`, { offerId, ...(iccid && { iccid }) }, { headers: qrForwardHeaders() });
+      let res;
+      try {
+        res = await axios.post(`${API_BASE}/pay-intents`, { offerId, ...(iccid && { iccid }) }, { headers: qrForwardHeaders() });
+      } catch (err) { return qrErrorResult(err, { during: "create" }); }
       const { qrCodeUrl, ...info } = res.data ?? {};
       const content = [{ type: "text", text: JSON.stringify(info, null, 2) }];
       const b64 = typeof qrCodeUrl === "string" ? qrCodeUrl.replace(/^data:image\/png;base64,/, "") : null;
@@ -483,8 +487,10 @@ function createMcpServer() {
       intentId: z.string().describe("intentId returned by create_payment_qr"),
     },
     async ({ intentId }) => {
-      const res = await axios.get(`${API_BASE}/pay-intents/${encodeURIComponent(intentId)}`, { headers: qrForwardHeaders() });
-      return asText(res.data);
+      try {
+        const res = await axios.get(`${API_BASE}/pay-intents/${encodeURIComponent(intentId)}`, { headers: qrForwardHeaders() });
+        return asText(res.data);
+      } catch (err) { return qrErrorResult(err, { during: "check" }); }
     }
   );
 
