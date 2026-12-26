@@ -1,0 +1,9 @@
+.env
+.env.*
+.git
+.gitignore
+.npmignore
+.claude
+*.log
+*.mcpb
+*.tgz

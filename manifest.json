@@ -1,0 +1,52 @@
+{
+  "manifest_version": "0.2",
+  "name": "reloadpi",
+  "display_name": "Reloadpi",
+  "version": "1.4.0",
+  "description": "Browse and buy eSIMs, gift cards and phone top-ups, paid in USDC on Base.",
+  "long_description": "Reloadpi lets Claude search and purchase eSIM data plans, gift cards/vouchers and mobile top-ups. Payments are settled in USDC on Base (x402) from your own wallet. Browsing is free; every purchase spends from the wallet whose private key you provide, so use a dedicated wallet funded only with what you are willing to spend.",
+  "author": { "name": "Reloadpi", "url": "https://reloadpi.com" },
+  "homepage": "https://reloadpi.com",
+  "repository": { "type": "git", "url": "https://github.com/cross555/reloadpi-mcp.git" },
+  "license": "MIT",
+  "keywords": ["esim", "topup", "voucher", "gift-card", "x402", "usdc", "base"],
+  "server": {
+    "type": "node",
+    "entry_point": "index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/index.js", "--stdio"],
+      "env": { "EVM_PRIVATE_KEY": "${user_config.evm_private_key}" }
+    }
+  },
+  "user_config": {
+    "evm_private_key": {
+      "type": "string",
+      "title": "Wallet private key (Base)",
+      "description": "Private key (0x…) of a DEDICATED wallet on Base holding USDC. Claude can spend from it when you ask it to buy something. Stored in your system keychain; never use your main wallet.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "tools": [
+    { "name": "browse_esim_offers", "description": "Search eSIM data plans" },
+    { "name": "browse_voucher_offers", "description": "Search gift cards and vouchers" },
+    { "name": "browse_topup_offers", "description": "Search mobile top-ups" },
+    { "name": "get_voucher_filters", "description": "List voucher brands, countries and categories" },
+    { "name": "get_esim_offer", "description": "Offer detail for an eSIM plan" },
+    { "name": "get_voucher_offer", "description": "Offer detail for a voucher" },
+    { "name": "get_topup_offer", "description": "Offer detail for a top-up" },
+    { "name": "purchase_esim", "description": "Buy an eSIM (spends USDC)" },
+    { "name": "purchase_voucher", "description": "Buy a voucher (spends USDC)" },
+    { "name": "purchase_topup", "description": "Buy a top-up (spends USDC)" },
+    { "name": "get_order", "description": "Order status and delivery" },
+    { "name": "recover_order_by_txhash", "description": "Order status from a transaction hash" },
+    { "name": "get_recovery_challenge", "description": "Step 1 of signed order recovery" },
+    { "name": "recover_order_signed", "description": "Step 2 of signed order recovery" },
+    { "name": "claim_refund", "description": "Claim a refund for a failed order" }
+  ],
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": { "node": ">=18.0.0" }
+  }
+}

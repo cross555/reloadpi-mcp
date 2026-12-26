@@ -85,6 +85,10 @@ No cloning needed. Add to your MCP config and set your wallet key:
 
 npx downloads and starts the server automatically. Requires Node.js 18+.
 
+### With purchases via Claude Desktop extension (no Node needed)
+
+Download `reloadpi-<version>.mcpb` and double-click it (or drag it into Claude Desktop → Settings → Extensions). Claude Desktop bundles its own Node runtime, so nothing else needs to be installed. You are asked for the private key of a **dedicated Base wallet** holding USDC; it is stored in your system keychain, not in a JSON file. Build it yourself with `npm run build:mcpb` (output in `dist/`).
+
 ### With purchases via git clone
 
 ```bash
