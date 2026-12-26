@@ -55,7 +55,7 @@ process.on("unhandledRejection", (reason) => {
 // Tag every outbound call so the Reloadpi API logs can tell MCP traffic apart
 // from direct API users. Set on axios defaults so freeApi, the paid client and
 // the bare axios.get/post calls all carry it.
-axios.defaults.headers.common["User-Agent"] = "reloadpi-mcp/1.3.2";
+axios.defaults.headers.common["User-Agent"] = "reloadpi-mcp/1.4.0";
 axios.defaults.headers.common["X-Reloadpi-Source"] = "mcp";
 
 // Free browse client — no wallet, never pays.
@@ -114,7 +114,7 @@ function coversCountry(offer, code) {
 function createMcpServer() {
   const server = new McpServer({
     name:    "reloadpi",
-    version: "1.3.2",
+    version: "1.4.0",
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
