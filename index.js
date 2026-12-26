@@ -52,6 +52,12 @@ process.on("unhandledRejection", (reason) => {
 
 // ── HTTP clients ────────────────────────────────────────────────────────────
 
+// Tag every outbound call so the Reloadpi API logs can tell MCP traffic apart
+// from direct API users. Set on axios defaults so freeApi, the paid client and
+// the bare axios.get/post calls all carry it.
+axios.defaults.headers.common["User-Agent"] = "reloadpi-mcp/1.3.2";
+axios.defaults.headers.common["X-Reloadpi-Source"] = "mcp";
+
 // Free browse client — no wallet, never pays.
 const freeApi = axios.create({ baseURL: AI_BASE });
 
@@ -432,12 +438,40 @@ function createMcpServer() {
 
   server.tool(
     "recover_order_by_txhash",
-    "Recover a lost order using the on-chain transaction hash. Use this if the purchase response was lost (network drop etc.) but you have the txHash from the blockchain. Free — no payment required.",
+    "Look up the STATUS of an order by its on-chain transaction hash (productType, offerId, status, refund eligibility, deadlines). Returns status only: no orderId and no delivery, because a txHash is public on-chain. To get the delivery (QR / PIN / redeem URL) call get_order with the orderId from your purchase response; if you lost the orderId, use get_recovery_challenge + recover_order_signed (the paying wallet signs a challenge). Free — no payment required.",
     {
       txHash: z.string().describe("On-chain transaction hash from the purchase settlement e.g. 0xdeaed4..."),
     },
     async ({ txHash }) => {
       const res = await axios.get(`${API_BASE}/orders`, { params: { txHash } });
+      return asText(res.data);
+    }
+  );
+
+  // Signed recovery. The MCP server NEVER signs: the caller signs `message` with the wallet that paid
+  // (keeps the public, keyless host keyless).
+  server.tool(
+    "get_recovery_challenge",
+    "Step 1 of signed order recovery (you lost the orderId). Returns { nonce, message, expires_at }; valid 5 minutes, single use. Sign `message` EXACTLY as given with the wallet that PAID the order (EOA, EIP-191 personal_sign), then call recover_order_signed. Free — no payment required.",
+    {
+      txHash: z.string().describe("On-chain transaction hash of the purchase settlement (0x + 64 hex)"),
+    },
+    async ({ txHash }) => {
+      const res = await axios.post(`${API_BASE}/orders/recover/challenge`, { txHash });
+      return asText(res.data);
+    }
+  );
+
+  server.tool(
+    "recover_order_signed",
+    "Step 2 of signed order recovery. Returns the full order (orderId + delivery: QR / PIN / redeem URL) only if `signature` was made by the wallet that paid. Any other outcome is a generic 403 (including smart-contract wallets: only EOA signatures are supported). Each challenge works once; a newer challenge for the same txHash invalidates it. Free — no payment required.",
+    {
+      txHash:    z.string().describe("Same txHash used for the challenge"),
+      nonce:     z.string().describe("nonce from get_recovery_challenge"),
+      signature: z.string().describe("0x + 130 hex: personal_sign signature of `message` by the paying wallet"),
+    },
+    async ({ txHash, nonce, signature }) => {
+      const res = await axios.post(`${API_BASE}/orders/recover`, { txHash, nonce, signature });
       return asText(res.data);
     }
   );
@@ -589,6 +623,29 @@ function createMcpServer() {
 
 const app = express();
 app.use(express.json());
+
+// Access log for /mcp — one JSON line per request so agents vs. people are easy
+// to tell apart. Records who (ip, user-agent, MCP clientInfo) and what (JSON-RPC
+// method, tool name). Tool arguments are deliberately NOT logged.
+app.use("/mcp", (req, _res, next) => {
+  const msgs = Array.isArray(req.body) ? req.body : req.body ? [req.body] : [];
+  const rpc = msgs.map((m) => ({
+    method: m?.method,
+    tool: m?.method === "tools/call" ? m?.params?.name : undefined,
+    client: m?.method === "initialize"
+      ? `${m?.params?.clientInfo?.name ?? "?"}/${m?.params?.clientInfo?.version ?? "?"}`
+      : undefined,
+  }));
+  console.log(JSON.stringify({
+    t: new Date().toISOString(),
+    http: req.method,
+    ip: String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0].trim(),
+    ua: req.headers["user-agent"],
+    session: req.headers["mcp-session-id"],
+    rpc: rpc.length ? rpc : undefined,
+  }));
+  next();
+});
 
 // Optional bearer-token gate. No-op unless MCP_AUTH_TOKEN is set.
 function authorized(req, res) {
